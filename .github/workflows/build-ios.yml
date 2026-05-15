@@ -1,0 +1,136 @@
+name: Build iOS archive (reusable — skeleton)
+
+# Skeleton iOS archive pipeline. Requires a macOS runner and an Apple
+# Developer account with code-signing certificates + provisioning
+# profiles installed via secrets. NOT functional out of the box -- fill
+# in the signing steps and adjust the scheme/configuration for each
+# caller before relying on this.
+#
+# Known gaps (intentional, V1):
+#   - No App Store Connect API key / fastlane match integration yet.
+#   - Signing cert + provisioning profile import is left as a TODO.
+#   - No artifact retention policy beyond the workflow default.
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        description: 'Env profile name (e.g. development, preview).'
+        required: true
+        type: string
+      app-slug:
+        description: 'Short slug for the artifact name.'
+        required: true
+        type: string
+      scheme:
+        description: 'Xcode scheme to archive.'
+        required: true
+        type: string
+      configuration:
+        description: 'Xcode build configuration.'
+        required: false
+        type: string
+        default: Release
+      auth-redirect-uri:
+        description: 'Value for EXPO_PUBLIC_AUTH_REDIRECT_URI.'
+        required: false
+        type: string
+        default: ''
+      default-locale:
+        description: 'Value for EXPO_PUBLIC_DEFAULT_LOCALE.'
+        required: false
+        type: string
+        default: en
+      extra-env:
+        description: 'Multi-line dotenv block of EXPO_PUBLIC_* (or other) env vars.'
+        required: false
+        type: string
+        default: ''
+      preflight-script:
+        description: 'Optional node script run before prebuild.'
+        required: false
+        type: string
+        default: ''
+      timeout-minutes:
+        description: 'Job timeout.'
+        required: false
+        type: number
+        default: 90
+
+    secrets:
+      EXPO_PUBLIC_SUPABASE_URL:
+        required: true
+      EXPO_PUBLIC_SUPABASE_ANON_KEY:
+        required: true
+      # TODO: add iOS signing secrets once the flow is fleshed out, e.g.
+      #   APPLE_BUILD_CERTIFICATE_BASE64
+      #   APPLE_P12_PASSWORD
+      #   APPLE_PROVISIONING_PROFILE_BASE64
+      #   APPLE_KEYCHAIN_PASSWORD
+      #   APPSTORE_CONNECT_API_KEY_BASE64 / ISSUER_ID / KEY_ID
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    env:
+      EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.EXPO_PUBLIC_SUPABASE_URL }}
+      EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.EXPO_PUBLIC_SUPABASE_ANON_KEY }}
+      EXPO_PUBLIC_AUTH_REDIRECT_URI: ${{ inputs.auth-redirect-uri }}
+      EXPO_PUBLIC_DEFAULT_LOCALE: ${{ inputs.default-locale }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: markmorcos/build-tooling/.github/actions/setup-expo@main
+        with:
+          setup-android: 'false'
+
+      - name: Export caller-supplied env (extra-env)
+        if: ${{ inputs.extra-env != '' }}
+        env:
+          EXTRA_ENV: ${{ inputs.extra-env }}
+        run: |
+          while IFS= read -r line; do
+            case "$line" in
+              ''|'#'*) ;;
+              *) echo "$line" >> "$GITHUB_ENV" ;;
+            esac
+          done <<< "$EXTRA_ENV"
+
+      - name: Run preflight script
+        if: ${{ inputs.preflight-script != '' }}
+        run: node "${{ inputs.preflight-script }}"
+
+      - name: Expo prebuild (ios)
+        run: npx expo prebuild --platform ios --no-install --clean
+
+      - name: Pod install
+        working-directory: ios
+        run: pod install --repo-update
+
+      # TODO: import signing certificate + provisioning profile from
+      # secrets into a temporary keychain before archive. Until that's
+      # wired up this workflow will fail at the archive step on any
+      # branded build -- intentional, it's a skeleton.
+
+      - name: Xcode archive
+        working-directory: ios
+        env:
+          SCHEME: ${{ inputs.scheme }}
+          CONFIGURATION: ${{ inputs.configuration }}
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace "${SCHEME}.xcworkspace" \
+            -scheme "$SCHEME" \
+            -configuration "$CONFIGURATION" \
+            -sdk iphoneos \
+            -archivePath "build/${SCHEME}.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload .xcarchive as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.app-slug }}-${{ inputs.profile }}-${{ github.sha }}-xcarchive
+          path: ios/build/${{ inputs.scheme }}.xcarchive
+          if-no-files-found: error

@@ -1,0 +1,49 @@
+name: Setup Expo build env
+description: pnpm + Node + Java + Android SDK + Gradle, with optional `pnpm install`.
+
+inputs:
+  node-version:
+    description: Node major version
+    required: false
+    default: '22'
+  java-version:
+    description: Temurin JDK major version
+    required: false
+    default: '21'
+  android-packages:
+    description: Space-separated list passed to android-actions/setup-android
+    required: false
+    default: 'platform-tools platforms;android-36 build-tools;36.0.0'
+  install-deps:
+    description: 'If "true", run `pnpm install --frozen-lockfile` at the end.'
+    required: false
+    default: 'true'
+  setup-android:
+    description: 'If "false", skip Java + Android SDK + Gradle setup (use for web-only smoke jobs).'
+    required: false
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+        cache: 'pnpm'
+
+    - if: ${{ inputs.setup-android == 'true' }}
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
+    - if: ${{ inputs.setup-android == 'true' }}
+      uses: android-actions/setup-android@v3
+      with:
+        packages: ${{ inputs.android-packages }}
+    - if: ${{ inputs.setup-android == 'true' }}
+      uses: gradle/actions/setup-gradle@v4
+
+    - if: ${{ inputs.install-deps == 'true' }}
+      shell: bash
+      run: pnpm install --frozen-lockfile

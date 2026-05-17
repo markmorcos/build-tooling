@@ -8,7 +8,7 @@ repos reference a specific tag in their `uses:` lines.
 
 | File | Purpose |
 |---|---|
-| `.github/workflows/build-android.yml` | Build a signed Android APK on GitHub-hosted runners (no EAS). Uploads as a workflow artifact and publishes a tagged GitHub Release with the APK attached. |
+| `.github/workflows/build-android.yml` | Build a signed Android APK and/or AAB on GitHub-hosted runners (no EAS). Pass `artifact-type: apk \| aab \| both`. Uploads each artifact and publishes a tagged GitHub Release with all selected outputs attached. |
 | `.github/workflows/build-ios.yml` | iOS build. |
 | `.github/workflows/smoke-build.yml` | Pre-merge smoke check that the Expo prebuild + native compile both succeed. |
 | `.github/workflows/publish-build-pages.yml` | Publishes the `templates/build-pages/` dashboard to the caller repo's `gh-pages` branch. |

@@ -1,0 +1,103 @@
+name: Publish build pages (reusable)
+
+# Publishes the build-tooling/templates/build-pages template to the caller
+# repo's `gh-pages` branch. The page itself is fully client-side: it fetches
+# the consuming repo's Releases on every page load, so this workflow only
+# needs to run when the template itself changes — not on every release.
+#
+# The caller adds a thin wrapper workflow (see ma3ady example) that invokes
+# this one with `workflow_dispatch`. First run creates the orphan gh-pages
+# branch automatically. After the first run, configure the consuming repo's
+# Settings → Pages → Source = `gh-pages` / `(root)` to expose it.
+
+on:
+  workflow_call:
+    inputs:
+      app-slug:
+        description: 'Human-readable name to show at the top of the page (e.g. ma3ady).'
+        required: true
+        type: string
+      build-tooling-ref:
+        description: 'Tag/branch of markmorcos/build-tooling to copy the template from. Defaults to v1.'
+        required: false
+        type: string
+        default: v1
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Checkout the caller's gh-pages branch (or initialize it). Using
+      # gh-pages keeps build-tooling churn out of the caller's main.
+      - name: Checkout gh-pages (or initialize)
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: pages
+          fetch-depth: 0
+        continue-on-error: true
+
+      - name: Initialize gh-pages branch if missing
+        working-directory: pages
+        run: |
+          if [ ! -d .git ]; then
+            mkdir -p .
+            cd ..
+            rm -rf pages
+            git clone --depth=1 "https://github.com/${{ github.repository }}.git" pages
+            cd pages
+            git checkout --orphan gh-pages
+            git rm -rf . >/dev/null 2>&1 || true
+            git clean -fdx
+          fi
+        # shell explicitly so the heredoc style stays POSIX-clean
+        shell: bash
+
+      - name: Checkout build-tooling template
+        uses: actions/checkout@v4
+        with:
+          repository: markmorcos/build-tooling
+          ref: ${{ inputs.build-tooling-ref }}
+          path: _tooling
+
+      - name: Sync template into gh-pages working tree
+        env:
+          REPO: ${{ github.repository }}
+          APP_SLUG: ${{ inputs.app-slug }}
+        run: |
+          set -euo pipefail
+          # Mirror the template into the pages working tree, dropping
+          # anything that's no longer in the template so a renamed file
+          # disappears cleanly.
+          rsync -a --delete \
+            --exclude '.git' \
+            _tooling/templates/build-pages/ pages/
+          # Substitute the template variables. We pipe through a temp file
+          # so the original mtime doesn't sneak in.
+          for f in pages/*.html; do
+            sed -e "s|{{REPO}}|${REPO}|g" \
+                -e "s|{{APP_SLUG}}|${APP_SLUG}|g" \
+                "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+          done
+
+      - name: Commit and push
+        working-directory: pages
+        env:
+          APP_SLUG: ${{ inputs.app-slug }}
+        run: |
+          set -euo pipefail
+          git config user.email "actions@github.com"
+          git config user.name "github-actions[bot]"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No template changes — nothing to publish."
+            exit 0
+          fi
+          git commit -m "publish build-pages for ${APP_SLUG} from build-tooling@${{ inputs.build-tooling-ref }}"
+          git push origin gh-pages
+
+      - name: Pages enable hint
+        run: |
+          echo "::notice title=Pages source::Open Settings → Pages on ${{ github.repository }} and set Source = Deploy from a branch, Branch = gh-pages / (root). The dashboard URL will be https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/"

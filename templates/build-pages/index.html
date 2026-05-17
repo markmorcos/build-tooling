@@ -10,10 +10,17 @@
   <meta name="x-build-repo" content="{{REPO}}" />
   <meta name="x-app-slug" content="{{APP_SLUG}}" />
   <title>{{APP_SLUG}} · builds</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <!--
+    CACHEBUST is the deploy commit SHA, substituted by publish-build-pages.yml.
+    Browsers (and GH Pages' CDN edge) otherwise hold onto these assets across
+    template updates, so a re-deploy with the same paths can keep serving the
+    old app.js / styles.css until the user hard-refreshes. Versioning the URL
+    forces a fresh fetch every time the template changes.
+  -->
+  <link rel="stylesheet" href="./styles.css?v={{CACHEBUST}}" />
   <!-- qrcode-generator: pure JS, ~5kB, no DOM deps. Pin to a specific version. -->
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
-  <script src="./app.js" defer></script>
+  <script src="./app.js?v={{CACHEBUST}}" defer></script>
 </head>
 <body>
   <header class="hdr">

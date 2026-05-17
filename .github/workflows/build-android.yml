@@ -14,13 +14,18 @@ on:
   workflow_call:
     inputs:
       profile:
-        description: 'Env profile name (e.g. development, preview). Used for release tag + artifact name.'
+        description: 'Env profile name (e.g. development, preview, production). Used for release tag + artifact name.'
         required: true
         type: string
       app-slug:
         description: 'Short slug for the release tag + artifact name (e.g. ma3ady).'
         required: true
         type: string
+      artifact-type:
+        description: 'What to produce: "apk" (sideload), "aab" (Play Console), or "both". `workflow_call` inputs only support string, so caller-side dropdowns should pin this to one of those three values.'
+        required: false
+        type: string
+        default: apk
       enable-dev-tools:
         description: 'If true, sets EXPO_PUBLIC_SHOW_DEV_TOOLS=1.'
         required: false
@@ -66,6 +71,11 @@ on:
         required: false
         type: string
         default: android/app/build/outputs/apk/release/app-release.apk
+      aab-path:
+        description: 'Path to the built AAB relative to the repo root.'
+        required: false
+        type: string
+        default: android/app/build/outputs/bundle/release/app-release.aab
 
     secrets:
       EXPO_PUBLIC_SUPABASE_URL:
@@ -186,34 +196,71 @@ jobs:
           echo "init_arg=--init-script signing.init.gradle" >> "$GITHUB_OUTPUT"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Gradle assembleRelease
+      - name: Resolve Gradle tasks for artifact-type
+        id: tasks
+        env:
+          ARTIFACT_TYPE: ${{ inputs.artifact-type }}
+        run: |
+          # Gradle reuses compile / R8 / resource outputs between
+          # assembleRelease and bundleRelease, so "both" is ~10% slower
+          # than "apk only", not 2x.
+          case "$ARTIFACT_TYPE" in
+            apk)   tasks=':app:assembleRelease' ;;
+            aab)   tasks=':app:bundleRelease' ;;
+            both)  tasks=':app:assembleRelease :app:bundleRelease' ;;
+            *)
+              echo "::error::Unknown artifact-type '$ARTIFACT_TYPE' (expected apk|aab|both)."
+              exit 1
+              ;;
+          esac
+          echo "tasks=$tasks" >> "$GITHUB_OUTPUT"
+
+      - name: Gradle build
         working-directory: android
         env:
           GRADLE_OPTS: -Xmx5g -XX:MaxMetaspaceSize=2g
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace ${{ steps.signing.outputs.init_arg }}
+        run: ./gradlew ${{ steps.tasks.outputs.tasks }} --no-daemon --stacktrace ${{ steps.signing.outputs.init_arg }}
 
       - name: Upload APK as workflow artifact
+        if: ${{ inputs.artifact-type == 'apk' || inputs.artifact-type == 'both' }}
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.app-slug }}-${{ inputs.profile }}-${{ github.sha }}
+          name: ${{ inputs.app-slug }}-${{ inputs.profile }}-${{ github.sha }}-apk
           path: ${{ inputs.apk-path }}
           if-no-files-found: error
 
-      - name: Publish GitHub Release with APK
+      - name: Upload AAB as workflow artifact
+        if: ${{ inputs.artifact-type == 'aab' || inputs.artifact-type == 'both' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.app-slug }}-${{ inputs.profile }}-${{ github.sha }}-aab
+          path: ${{ inputs.aab-path }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with build artifacts
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNED: ${{ steps.signing.outputs.signed }}
           APK_PATH: ${{ inputs.apk-path }}
+          AAB_PATH: ${{ inputs.aab-path }}
           APP_SLUG: ${{ inputs.app-slug }}
           PROFILE: ${{ inputs.profile }}
+          ARTIFACT_TYPE: ${{ inputs.artifact-type }}
         run: |
           tag="local-build-${APP_SLUG}-${PROFILE}-$(date -u +%Y%m%d-%H%M%S)"
+          files=()
+          if [ "$ARTIFACT_TYPE" = "apk" ] || [ "$ARTIFACT_TYPE" = "both" ]; then
+            files+=("$APK_PATH")
+          fi
+          if [ "$ARTIFACT_TYPE" = "aab" ] || [ "$ARTIFACT_TYPE" = "both" ]; then
+            files+=("$AAB_PATH")
+          fi
           if [ "$SIGNED" = "true" ]; then
             sig_note="release-signed (App Links autoVerify enabled)"
           else
             sig_note="debug-signed (App Links will fall back to browser)"
           fi
           gh release create "$tag" \
-            "$APK_PATH" \
+            "${files[@]}" \
             --title "Local build ($tag)" \
-            --notes "Sideload APK built on GH Actions (${RN_ARCHITECTURES:-arm64-v8a} only, $sig_note). Commit ${{ github.sha }}."
+            --notes "Sideload build artifacts from GH Actions (${ARTIFACT_TYPE}, ${RN_ARCHITECTURES:-arm64-v8a} only, $sig_note). Commit ${{ github.sha }}."

@@ -1,10 +1,17 @@
 name: Smoke build (reusable)
 
 # Reusable smoke pipeline for Expo apps in this org. Runs on every push/PR
-# in the calling repo: lint + typecheck + unit tests + expo prebuild (android)
-# + gradle assembleDebug. No secrets required -- the goal is to catch build
-# breakage, not to ship a usable APK. The config boot phase will fail at
-# runtime without EXPO_PUBLIC_* secrets, but the build itself must succeed.
+# in the calling repo: lint + typecheck + unit tests. No secrets required.
+#
+# The android prebuild + `gradle assembleDebug` path used to live here too
+# but was the dominant cost of the job (~6–8 min vs. <2 min for everything
+# else combined) and rarely caught a regression that the typecheck +
+# tests didn't already surface — native compile breaks are rare on a
+# pure-Expo project, and the full release build that ships APKs is
+# already covered by build-android.yml. Dropping it cuts smoke times by
+# roughly an order of magnitude. Re-add as a separate optional job if a
+# future native-module bump needs CI to fail fast on Android-only
+# regressions.
 
 on:
   workflow_call:
@@ -18,7 +25,7 @@ on:
         description: Job timeout
         required: false
         type: number
-        default: 25
+        default: 10
       run-lint:
         description: Run `pnpm lint`
         required: false
@@ -34,32 +41,17 @@ on:
         required: false
         type: boolean
         default: true
-      run-android-build:
-        description: Run expo prebuild + gradle assembleDebug
-        required: false
-        type: boolean
-        default: true
-      gradle-jvm-args:
-        description: Override for org.gradle.jvmargs in android/gradle.properties
-        required: false
-        type: string
-        default: '-Xmx5g -XX:MaxMetaspaceSize=2g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8'
-      react-native-architectures:
-        description: Override for reactNativeArchitectures (comma-separated ABIs)
-        required: false
-        type: string
-        default: arm64-v8a
 
 jobs:
   smoke:
-    name: typecheck + tests + assembleDebug
+    name: lint + typecheck + tests
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@v4
       - uses: markmorcos/build-tooling/.github/actions/setup-expo@main
         with:
-          setup-android: ${{ inputs.run-android-build && 'true' || 'false' }}
+          setup-android: 'false'
 
       - if: ${{ inputs.run-lint }}
         name: Lint
@@ -72,32 +64,3 @@ jobs:
       - if: ${{ inputs.run-tests }}
         name: Unit tests
         run: pnpm test --silent
-
-      - if: ${{ inputs.run-android-build }}
-        name: Expo prebuild (Android)
-        run: npx expo prebuild --platform android --no-install --clean
-
-      - if: ${{ inputs.run-android-build }}
-        name: Raise Gradle JVM heap and limit ABIs
-        env:
-          GRADLE_JVM_ARGS: ${{ inputs.gradle-jvm-args }}
-          RN_ARCHITECTURES: ${{ inputs.react-native-architectures }}
-        run: |
-          props=android/gradle.properties
-          if [ -f "$props" ]; then
-            sed -i '/^org\.gradle\.jvmargs=/d' "$props"
-            sed -i '/^reactNativeArchitectures=/d' "$props"
-          fi
-          {
-            echo ''
-            echo '# Overridden by build-tooling/smoke-build.yml'
-            echo "org.gradle.jvmargs=$GRADLE_JVM_ARGS"
-            echo "reactNativeArchitectures=$RN_ARCHITECTURES"
-          } >> "$props"
-
-      - if: ${{ inputs.run-android-build }}
-        name: Gradle assembleDebug
-        working-directory: android
-        env:
-          GRADLE_OPTS: -Xmx5g -XX:MaxMetaspaceSize=2g
-        run: ./gradlew :app:assembleDebug --no-daemon

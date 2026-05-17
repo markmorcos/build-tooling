@@ -68,6 +68,15 @@ jobs:
           APP_SLUG: ${{ inputs.app-slug }}
         run: |
           set -euo pipefail
+          # CACHEBUST is appended as ?v=<sha> to the JS/CSS hrefs in the
+          # template so a new deploy invalidates browsers (and GH Pages'
+          # CDN edge) that have the previous app.js cached. We use the
+          # build-tooling ref's resolved SHA because that's what actually
+          # determines the template contents — same template, same URL,
+          # same cache; new template, new URL, fresh fetch. (`github.sha`
+          # would point at the caller repo here since this is a reusable
+          # workflow, which wouldn't change when only the template moves.)
+          CACHEBUST="$(git -C _tooling rev-parse HEAD)"
           # Mirror the template into the pages working tree, dropping
           # anything that's no longer in the template so a renamed file
           # disappears cleanly.
@@ -79,6 +88,7 @@ jobs:
           for f in pages/*.html; do
             sed -e "s|{{REPO}}|${REPO}|g" \
                 -e "s|{{APP_SLUG}}|${APP_SLUG}|g" \
+                -e "s|{{CACHEBUST}}|${CACHEBUST}|g" \
                 "$f" > "$f.tmp" && mv "$f.tmp" "$f"
           done
 

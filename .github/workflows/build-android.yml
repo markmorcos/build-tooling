@@ -76,6 +76,19 @@ on:
         required: false
         type: string
         default: android/app/build/outputs/bundle/release/app-release.aab
+      environment:
+        description: |
+          Optional caller-repo GitHub Environment name to bind the build job
+          to (e.g. "preview" or "production"). When set, the env-scoped
+          secrets in that environment override the repo-level values
+          inherited from the caller — which is the only way to scope a
+          reusable-workflow call's secret lookup per environment, since
+          GitHub doesn't allow `environment:` on caller jobs that use
+          `uses:`. Leave empty to keep the legacy behaviour (repo-level
+          secrets only).
+        required: false
+        type: string
+        default: ''
 
     secrets:
       EXPO_PUBLIC_SUPABASE_URL:
@@ -95,6 +108,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    # When the caller passes `environment`, `${{ secrets.X }}` below
+    # resolves env-scoped values first and falls back to repo-level
+    # inherited secrets. With no input, this is an empty string and
+    # behaves as no environment — preserving the previous contract.
+    environment: ${{ inputs.environment }}
     permissions:
       contents: write
     env:

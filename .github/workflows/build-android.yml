@@ -103,6 +103,13 @@ on:
         required: false
       ANDROID_KEY_PASSWORD:
         required: false
+      GOOGLE_SERVICES_JSON_BASE64:
+        # Base64-encoded contents of `google-services.json`. Only required
+        # when the caller's `app.json` references `android.googleServicesFile`
+        # (i.e. the app uses FCM-backed push). Materialized at the repo root
+        # before `expo prebuild` so the Android project picks it up.
+        # Generate with: `base64 -i google-services.json | pbcopy`.
+        required: false
 
 jobs:
   build:
@@ -125,6 +132,7 @@ jobs:
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: markmorcos/build-tooling/.github/actions/setup-expo@main
@@ -156,6 +164,25 @@ jobs:
       - name: Run preflight script
         if: ${{ inputs.preflight-script != '' }}
         run: node "${{ inputs.preflight-script }}"
+
+      # Materialize `google-services.json` from a base64 secret when the
+      # caller has FCM-backed push. Gitignored locally, so the only way
+      # for the build server to see it is to decode it here before
+      # `expo prebuild` reads `android.googleServicesFile` from app.json.
+      # Gated on the secret being non-empty so apps without FCM pay no
+      # cost. The same pattern applies to iOS GoogleService-Info.plist
+      # once iOS push lands.
+      - name: Materialize google-services.json
+        if: ${{ env.GOOGLE_SERVICES_JSON_BASE64 != '' }}
+        run: |
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > google-services.json
+          bytes=$(wc -c < google-services.json)
+          if [ "$bytes" -lt 100 ]; then
+            echo "::error::google-services.json decoded to only ${bytes} bytes — secret is likely corrupt or empty."
+            exit 1
+          fi
+          # Sanity-check the JSON shape without leaking contents.
+          python3 -c 'import json,sys; d=json.load(open("google-services.json")); assert "project_info" in d, "missing project_info"; print("project_number:", d["project_info"].get("project_number"))'
 
       - name: Expo prebuild (android)
         run: npx expo prebuild --platform android --no-install --clean
